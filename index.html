@@ -3,76 +3,93 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>NeonSig: check what a file really is</title>
+<meta name="description" content="Drop a file to see its real type, read from its first bytes, and whether its name is lying. Runs in your browser with no upload." />
+<meta name="theme-color" content="#05060a" />
+<meta property="og:title" content="NeonSig: check what a file really is" />
+<meta property="og:description" content="Reads a file's first bytes in your browser and flags names that lie about the type." />
+<meta property="og:type" content="website" />
+<meta property="og:url" content="https://neonsig.cybrsmr.xyz/" />
+<meta property="og:image" content="https://neonsig.cybrsmr.xyz/og.png" />
+<meta property="og:image:alt" content="The NeonSig logo above the area where files are dropped" />
+<meta name="twitter:card" content="summary_large_image" />
 <link rel="icon" type="image/svg+xml" href="favicon.svg" />
-<title>NeonSig // File Signature Scanner</title>
+<script src="theme.js"></script>
 <link rel="stylesheet" href="app.css" />
 </head>
 <body>
 <div class="wrap">
   <header>
-    <h1 class="title">NeonSig</h1>
-    <div class="tagline">Magic-byte file signature scanner</div>
+    <div class="brand">
+      <div class="brand-row">
+        <img class="logo" src="favicon.svg" alt="" width="60" height="60" />
+        <h1>NeonSig</h1>
+      </div>
+      <p class="tagline">File signature scanner</p>
+    </div>
+    <div class="header-actions">
+      <a class="btn icon" href="https://github.com/atahan99/NeonSig" aria-label="NeonSig on GitHub" title="NeonSig on GitHub">
+        <svg viewBox="0 0 16 16" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+      </a>
+      <button class="btn icon theme-btn" id="themeBtn" type="button" aria-label="Switch to light theme" title="Switch to light theme">
+        <svg class="sun" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.5" /><path d="M12 1.5v2.5M12 20v2.5M1.5 12H4M20 12h2.5M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8" /></svg>
+        <svg class="moon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7Z" /></svg>
+      </button>
+    </div>
   </header>
 
-  <div class="panel notice">
-    <span class="dot"></span>
-    <span>Files are analyzed locally in your browser. Nothing is uploaded.</span>
-  </div>
+  <main id="main">
+    <p class="panel privacy">Files are read in your browser. Nothing is uploaded.</p>
 
-  <div class="panel">
-    <div id="drop" class="drop" tabindex="0" role="button" aria-label="Upload files for scanning">
-      <h2>&#9660; DROP FILES HERE</h2>
-      <p>Drag &amp; drop one or more files, or <span class="browse">browse</span></p>
-      <p>Only the first bytes are read. Contents are never executed or previewed.</p>
+    <div id="drop" class="drop">
+      <h2>Drop files to see what they really are</h2>
+      <p>NeonSig reads the first bytes of each file and checks them against its name. Nothing inside them is run.</p>
+      <button class="btn" id="pickBtn" type="button">Choose files</button>
+      <div class="bytes" id="exampleBytes" aria-hidden="true"></div>
+      <p class="example">Every PNG starts with these eight bytes, whatever the file is called.</p>
     </div>
-    <input type="file" id="fileInput" multiple />
-    <div class="btnrow">
-      <button class="btn" id="pickBtn" type="button">Select files</button>
-      <button class="btn magenta" id="copyBtn" type="button" disabled>Copy report</button>
-      <button class="btn magenta" id="clearBtn" type="button" disabled>Clear results</button>
-    </div>
-  </div>
+    <input type="file" id="fileInput" multiple hidden />
 
-  <div class="panel summary" id="summary">
-    <div class="stat total"><span class="num" id="statTotal">0</span><span class="lbl">Scanned</span></div>
-    <div class="stat match"><span class="num" id="statMatch">0</span><span class="lbl">Match</span></div>
-    <div class="stat mismatch"><span class="num" id="statMismatch">0</span><span class="lbl">Mismatch</span></div>
-    <div class="stat ambiguous"><span class="num" id="statAmbiguous">0</span><span class="lbl">Ambiguous</span></div>
-    <div class="stat unknown"><span class="num" id="statUnknown">0</span><span class="lbl">Unknown</span></div>
-  </div>
+    <section id="resultsSection" aria-labelledby="resultsTitle">
+      <div class="results-head">
+        <h2 id="resultsTitle" hidden>Results</h2>
+        <p class="status" id="status" role="status"></p>
+      </div>
+      <div class="toolbar" id="toolbar" hidden>
+        <button class="btn filter" type="button" data-filter="all" aria-pressed="true">All <b>0</b></button>
+        <button class="btn filter mismatch" type="button" data-filter="mismatch" aria-pressed="false">Mismatch <b>0</b></button>
+        <button class="btn filter error" type="button" data-filter="error" aria-pressed="false">Unreadable <b>0</b></button>
+        <button class="btn filter ambiguous" type="button" data-filter="ambiguous" aria-pressed="false">Ambiguous <b>0</b></button>
+        <button class="btn filter unknown" type="button" data-filter="unknown" aria-pressed="false">Unknown <b>0</b></button>
+        <button class="btn filter match" type="button" data-filter="match" aria-pressed="false">Match <b>0</b></button>
+        <button class="btn second push" id="copyBtn" type="button">Copy report</button>
+        <button class="btn second" id="clearBtn" type="button">Clear results</button>
+      </div>
+      <!-- Worst verdicts first -->
+      <div class="group mismatch" data-status="mismatch"></div>
+      <div class="group error" data-status="error"></div>
+      <div class="group ambiguous" data-status="ambiguous"></div>
+      <div class="group unknown" data-status="unknown"></div>
+      <div class="group match" data-status="match"></div>
+    </section>
+  </main>
 
-  <div id="results">
-    <div class="empty">// No files scanned yet. Awaiting input _</div>
-  </div>
-
-  <div class="panel limits">
-    <h3>&#9888; Limitations</h3>
-    <p>Magic number detection is useful but not a full malware scan. A file can be polyglot, malformed, encrypted, truncated, or intentionally crafted to evade simple checks.</p>
-    <ul>
-      <li>The browser-reported MIME type and the file extension are treated as <em>claims</em>, never as proof.</li>
-      <li>Text-based formats (TXT, CSV, JSON, XML, HTML, Markdown) have no strong magic bytes and are detected heuristically.</li>
-      <li>Unknown and ambiguous results are valid outcomes and are shown honestly rather than guessed.</li>
-    </ul>
-  </div>
-
-  <section class="panel about" id="about">
-    <h3>&#9679; About</h3>
-    <p><strong>NeonSig</strong> inspects a file's raw bytes &mdash; its magic numbers and container structure &mdash; to determine the <em>actual</em> file type, then compares that against the claimed extension to surface mismatches. Everything runs in your browser. There is no backend, no analytics and no third-party code, and the site's Content-Security-Policy blocks every network request after the page loads, so your files have nowhere to go. It's a static page with no build step and no dependencies.</p>
-    <p class="about-meta">Open source &middot; MIT licensed &middot; 100% client-side</p>
-    <div class="about-links">
-      <a class="btn" href="https://github.com/atahan99/NeonSig" target="_blank" rel="noopener noreferrer" aria-label="View NeonSig on GitHub">
-        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
-        <span>GitHub repository</span>
-      </a>
-      <a class="btn magenta" href="https://github.com/atahan99/NeonSig/issues" target="_blank" rel="noopener noreferrer">Report an issue</a>
-      <a class="btn magenta" href="https://github.com/atahan99/NeonSig/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">License</a>
-    </div>
-  </section>
-
-  <footer>NeonSig &mdash; 100% client-side. No uploads, no tracking.</footer>
+  <footer>
+    <section class="panel limits">
+      <h2>What this can't tell you</h2>
+      <p>NeonSig identifies file types. It does not scan for malware, and a match does not mean a file is safe.</p>
+      <ul>
+        <li>A file can be valid as two formats at once, or damaged or crafted to fool a check like this one.</li>
+        <li>Text formats such as CSV, JSON and Markdown have no fixed first bytes, so they are recognised by their content and can be mislabelled.</li>
+        <li>Ambiguous and unknown are real answers: the bytes were not enough to decide.</li>
+      </ul>
+    </section>
+    <section class="panel">
+      <h2>How your files stay private</h2>
+      <p>There is no server to upload to and no analytics. The site's security policy also blocks scripts from making fetch, XHR or WebSocket requests, and from loading anything from another site.</p>
+    </section>
+  </footer>
 </div>
-
-<div class="toast" id="toast">Copied</div>
 
 <script src="detect.js"></script>
 <script src="app.js"></script>

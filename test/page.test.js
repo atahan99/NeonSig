@@ -5,6 +5,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const vm = require("node:vm");
 
 const root = path.join(__dirname, "..");
 const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
@@ -25,6 +26,7 @@ test("no third-party scripts or stylesheets", () => {
 test("every local asset the page loads is deployed", () => {
   const allowed = read(".assetsignore").split("\n").filter((l) => l.startsWith("!")).map((l) => l.slice(1));
   const local = [...page.matchAll(/(?:src|href)="([^":#]+)"/g)].map((m) => m[1]);
+  local.push(page.match(/og:image" content="https:\/\/neonsig\.cybrsmr\.xyz\/([^"]+)"/)[1]);
   assert.ok(local.length > 0);
   for (const f of local) {
     assert.ok(allowed.includes(f), f + " is missing from .assetsignore");
@@ -52,17 +54,17 @@ test("CSP directives have exact values", () => {
   assert.equal(csp["form-action"], "'none'");
   assert.equal(csp["frame-ancestors"], "'none'");
   assert.equal(csp["require-trusted-types-for"], "'script'");
-  // Policy name/value may change (e.g. to 'none'); only require the directive.
-  assert.ok("trusted-types" in csp, "missing trusted-types");
+  assert.equal(csp["trusted-types"], "'none'");
+  // A more specific directive, such as script-src-elem, would override the ones above.
+  assert.equal(Object.keys(csp).length, 10, "unexpected CSP directive");
   assert.doesNotMatch(Object.values(csp).join(" "), /unsafe-inline|unsafe-eval|https?:/);
 });
 
 test("scripts and styles contain no network or extra HTML sinks", () => {
-  const sinks = [/\bfetch\(/, /XMLHttpRequest/, /WebSocket/, /sendBeacon/, /EventSource/, /new\s+Image/, /importScripts/, /@import/, /url\(\s*["']?(?:https?:)?\/\//];
-  for (const f of ["app.js", "detect.js", "app.css"]) {
+  const sinks = [/\.(?:inner|outer)HTML/, /insertAdjacentHTML/, /document\.write/, /\bfetch\(/, /XMLHttpRequest/, /WebSocket/, /sendBeacon/, /EventSource/, /new\s+Image/, /importScripts/, /@import/, /url\(\s*["']?(?:https?:)?\/\//];
+  for (const f of ["app.js", "theme.js", "detect.js", "app.css"]) {
     for (const re of sinks) assert.doesNotMatch(read(f), re, f + " matches " + re);
   }
-  assert.equal(read("app.js").match(/\.innerHTML\s*=/g).length, 1, "exactly one innerHTML assignment in app.js");
 });
 
 test("index.html has no frames, forms, meta overrides or external resources", () => {
@@ -74,4 +76,30 @@ test("index.html has no frames, forms, meta overrides or external resources", ()
     assert.equal(tag, "a", "external URL on <" + tag + ">");
     assert.ok(url.startsWith("https://github.com/atahan99/NeonSig"), "unexpected link " + url);
   }
+});
+
+test("colours are only written in the theme tokens", () => {
+  const rules = read("app.css").replace(/^:root[^{]*\{[^}]*\}/gm, "");
+  assert.doesNotMatch(rules, /#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i);
+});
+
+test("theme.js and app.css agree on the page background", () => {
+  const backgrounds = [...read("app.css").matchAll(/--bg: (#\w+)/g)].map((m) => m[1]);
+  assert.deepEqual([...read("theme.js").matchAll(/(?:neon|light): "(#\w+)"/g)].map((m) => m[1]), backgrounds);
+});
+
+test("expected bytes are found for plain, container and ZIP-based extensions", () => {
+  // A stand-in page: every lookup returns an object that accepts any call.
+  const stub = new Proxy(function () {}, {
+    get: (_, key) => (key === Symbol.iterator ? function* () {} : key === Symbol.toPrimitive ? () => "" : stub),
+    set: () => true, apply: () => stub, construct: () => stub
+  });
+  const context = vm.createContext({ document: stub, window: stub, console });
+  vm.runInContext(read("detect.js") + "\n" + read("app.js"), context);
+  const ids = (ext) => vm.runInContext("expectedSignatures(" + JSON.stringify(ext) + ").map((s) => s.id).join()", context);
+  assert.equal(ids("png"), "png");
+  assert.equal(ids("docx"), "zip");
+  assert.equal(ids("webp"), "riff");
+  assert.equal(ids("mp4"), "isobmff");
+  assert.equal(ids("md"), "");
 });

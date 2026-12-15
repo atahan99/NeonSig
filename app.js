@@ -1,21 +1,23 @@
 "use strict";
 
 const HEX_PREVIEW_BYTES = 128;
+const STATUS_LABELS = { mismatch: "Mismatch", error: "Unreadable", ambiguous: "Ambiguous", unknown: "Unknown", match: "Match" };
 
-// The CSP enforces Trusted Types, so this is the only way to write HTML.
-// Its one caller, renderCard, escapes every file-derived value first.
-const html = window.trustedTypes
-  ? trustedTypes.createPolicy("neonsig", { createHTML: (s) => s })
-  : { createHTML: (s) => s };
-const BIG_FILE_BYTES = 200 * 1024 * 1024;
+const el = (id) => document.getElementById(id);
+const dropEl = el("drop");
+const inputEl = el("fileInput");
+const themeBtn = el("themeBtn");
+const filterBtns = [...document.querySelectorAll("[data-filter]")];
+const groups = [...document.querySelectorAll("[data-status]")];
 
-function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+let reports = [];
+
+// Builds an element. Children are added as text, so file-derived values can never become HTML.
+function h(tag, className, ...children) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.append(...children);
+  return node;
 }
 
 function formatSize(bytes) {
@@ -26,217 +28,227 @@ function formatSize(bytes) {
   return (i === 0 ? val : val.toFixed(2)) + " " + units[i];
 }
 
-const reports = [];
-const el = (id) => document.getElementById(id);
-const resultsEl = el("results");
-const emptyEl = resultsEl.querySelector(".empty");
-const dropEl = el("drop");
-const inputEl = el("fileInput");
+const plural = (n, word) => n + " " + word + (n === 1 ? "" : "s");
+const hex = (byte) => byte.toString(16).padStart(2, "0").toUpperCase();
+const printable = (byte) => (byte > 0x20 && byte <= 0x7e ? String.fromCharCode(byte) : "");
 
-function buildHexPreview(bytes) {
-  const limit = Math.min(bytes.length, HEX_PREVIEW_BYTES);
+// Formats whose extension isn't on a signature because they share a container's first bytes.
+const CONTAINER_EXTENSIONS = {
+  riff: ["webp", "wav", "avi"],
+  isobmff: ["avif", "heic", "heif", "m4a", "m4b", "mp4", "m4v", "mov", "3gp", "3g2"]
+};
+
+// The signatures a file with this extension should start with. Empty when the format has no fixed bytes.
+function expectedSignatures(ext) {
+  const own = SIGNATURES.filter((s) => s.extensions.includes(ext));
+  if (own.length) return own;
+  if (ZIP_FAMILY.has(ext)) return SIGNATURES.filter((s) => s.id === "zip");
+  return SIGNATURES.filter((s) => CONTAINER_EXTENSIONS[s.id]?.includes(ext));
+}
+
+function byteRow(bytes, isLit) {
+  return h("div", "bytes", ...Array.from(bytes, (b, i) =>
+    h("span", isLit(i) ? "byte lit" : "byte", hex(b), h("small", "", printable(b)))));
+}
+
+function definitions(className, pairs) {
+  return h("dl", className, ...pairs.flatMap(([term, value]) => [h("dt", "", term), h("dd", "", value)]));
+}
+
+// First bytes of the file, next to the ones its extension promised when the two disagree.
+function compareBytes(report, header) {
+  const expected = expectedSignatures(report.extension);
+  const keepsPromise = expected.some((s) => s._patterns.some((p) => bytesMatchAt(header, p.bytes, s.offset)));
+  const contradiction = report.status === "mismatch" && expected.length > 0 && !keepsPromise;
+
+  const promisedAt = contradiction ? expected[0].offset : 0;
+  // A file too short to reach the promised offset (a tiny ".tar") is shown from its start.
+  const start = contradiction ? (promisedAt < header.length ? promisedAt : 0) : report.offset || 0;
+  const promised = contradiction ? expected[0]._patterns[0].bytes : [];
+  const found = header.subarray(start, start + Math.max(8, promised.length));
+  if (found.length === 0) return "";
+
+  const signature = hexToBytes(/^[\dA-F]{2}( [\dA-F]{2})*$/.test(report.signature) ? report.signature : "");
+  const inSignature = (i) => start + i >= report.offset && start + i < report.offset + signature.length;
+  const at = (offset) => (offset ? " at byte " + offset : "");
+  const rows = [["Found" + at(start), byteRow(found, inSignature)]];
+  if (contradiction) rows.unshift(["Expected for ." + report.extension + at(promisedAt), byteRow(promised, () => false)]);
+  return definitions("compare", rows);
+}
+
+function hexDump(bytes) {
   const rows = [];
-  for (let base = 0; base < limit; base += 16) {
-    const off = base.toString(16).padStart(8, "0").toUpperCase();
-    let hex = "";
-    let asc = "";
-    for (let i = 0; i < 16; i++) {
-      if (base + i < limit) {
-        const b = bytes[base + i];
-        hex += b.toString(16).padStart(2, "0").toUpperCase() + " ";
-        asc += b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : ".";
-      } else {
-        hex += "   ";
-        asc += " ";
-      }
-    }
-    rows.push('<span class="off">' + off + '</span>  ' + hex + ' <span class="asc">' + escapeHtml(asc) + "</span>");
+  for (let base = 0; base < bytes.length; base += 16) {
+    const row = [...bytes.subarray(base, base + 16)];
+    rows.push(base.toString(16).padStart(8, "0").toUpperCase() + "  " +
+      row.map(hex).join(" ").padEnd(47) + "  " + row.map((b) => (b === 0x20 ? " " : printable(b) || ".")).join(""));
   }
   return rows.join("\n");
 }
 
-function field(key, value, cls) {
-  return '<div class="field"><span class="k">' + escapeHtml(key) + '</span>' +
-    '<span class="v ' + (cls || "") + '">' + escapeHtml(value) + "</span></div>";
+// revealName marks hidden characters as "[U+202E]". Style those so they don't read as part of the name.
+function nameParts(filename) {
+  return revealName(filename).split(/(\[U\+[0-9A-F]{4}\])/).map((part, i) => {
+    if (i % 2 === 0) return part;
+    const chip = h("span", "hidden-char", part.slice(1, -1));
+    chip.title = "Hidden character in the file name";
+    return chip;
+  });
 }
 
-function renderCard(report, hexBytes) {
-  const card = document.createElement("div");
-  card.className = "card s-" + report.status;
+function renderCard(report, header) {
+  const card = h("article", "card",
+    h("div", "card-head", h("h3", "", ...nameParts(report.filename)), h("span", "badge", STATUS_LABELS[report.status])),
+    h("p", "detected", report.detectedType + ", " + formatSize(report.size)));
+  if (report.warning) card.append(h("p", "reason", report.warning));
+  if (!header) return card;
 
-  const badge = '<span class="badge ' + report.status + '">' + report.status.toUpperCase() + "</span>";
-  const head = '<div class="card-head"><span class="fname">' + escapeHtml(revealName(report.filename)) + "</span>" + badge + "</div>";
-
-  const warn = report.warning
-    ? '<div class="warn ' + (report.status === "ambiguous" ? "ambiguous" : "") + '">' + escapeHtml(report.warning) + "</div>"
-    : "";
-
-  const grid = '<div class="grid">' +
-    field("Claimed extension", report.extension ? "." + report.extension : "(none)") +
-    field("Browser MIME (claim)", report.browserMime || "(not provided)") +
-    field("Detected type", report.detectedType, "cyan") +
-    field("Detected MIME", report.detectedMime || "(n/a)", "cyan") +
-    field("Confidence", report.confidence) +
-    field("Signature", report.signature, "magenta") +
-    field("Offset", report.offset === null ? "(n/a)" : String(report.offset)) +
-    field("Size", formatSize(report.size)) +
-    (report.notes ? field("Evidence", report.notes) : "") +
-    "</div>";
-
-  const hex = hexBytes
-    ? '<details><summary>Hex preview (first ' + Math.min(hexBytes.length, HEX_PREVIEW_BYTES) + ' bytes)</summary>' +
-        '<div class="hex">' + buildHexPreview(hexBytes) + "</div></details>"
-    : "";
-
-  card.innerHTML = html.createHTML(head + warn + grid + hex);
+  const preview = header.subarray(0, HEX_PREVIEW_BYTES);
+  const dump = h("pre", "hex", hexDump(preview));
+  dump.tabIndex = 0; // Scrolls sideways on small screens, so the keyboard must reach it.
+  dump.setAttribute("role", "region");
+  dump.setAttribute("aria-label", "First " + plural(preview.length, "byte"));
+  card.append(compareBytes(report, header), h("details", "",
+    h("summary", "", "Details and hex dump"),
+    definitions("facts", [
+      ["Detected MIME type", report.detectedMime || "None"],
+      ["MIME type from browser", report.browserMime || "None"],
+      ["Confidence", report.confidence],
+      ["Signature", report.signature],
+      ["Offset", report.offset === null ? "None" : String(report.offset)],
+      ["Evidence", report.notes || "None"]
+    ]), dump));
   return card;
 }
 
-function clearEmptyState() {
-  emptyEl.remove();
+function countOf(status) {
+  return status === "all" ? reports.length : reports.filter((r) => r.status === status).length;
+}
+
+function setFilter(status) {
+  for (const btn of filterBtns) btn.setAttribute("aria-pressed", String(btn.dataset.filter === status));
+  for (const group of groups) group.hidden = status !== "all" && group.dataset.status !== status;
 }
 
 function updateSummary() {
-  const counts = { total: reports.length, match: 0, mismatch: 0, ambiguous: 0, unknown: 0 };
-  for (const r of reports) {
-    const key = r.status === "error" ? "unknown" : r.status;
-    counts[key] = (counts[key] || 0) + 1;
+  for (const btn of filterBtns) {
+    const count = countOf(btn.dataset.filter);
+    btn.querySelector("b").textContent = count;
+    btn.hidden = count === 0;
   }
-  el("statTotal").textContent = counts.total;
-  el("statMatch").textContent = counts.match;
-  el("statMismatch").textContent = counts.mismatch;
-  el("statAmbiguous").textContent = counts.ambiguous;
-  el("statUnknown").textContent = counts.unknown;
-  const hasData = reports.length > 0;
-  el("copyBtn").disabled = !hasData;
-  el("clearBtn").disabled = !hasData;
+  const hasResults = reports.length > 0;
+  el("main").classList.toggle("has-results", hasResults);
+  el("resultsTitle").hidden = !hasResults;
+  el("toolbar").hidden = !hasResults;
 }
 
 async function scanFile(file) {
+  const base = {
+    filename: file.name, size: file.size, extension: getExtension(file.name), browserMime: file.type || "",
+    detectedType: "Not analysed", detectedMime: null, status: "error",
+    confidence: "n/a", signature: "(none)", offset: null, notes: ""
+  };
+  let header;
   try {
-    const header = await readHeader(file);
-    const detection = detectType(file, header);
-    const hexBytes = header.subarray(0, Math.min(header.length, HEX_PREVIEW_BYTES));
-    const actualExt = getExtension(file.name);
-    const evaluation = evaluate(detection, file.name);
-
-    const report = {
-      filename: file.name,
-      size: file.size,
-      extension: actualExt,
-      browserMime: file.type || "",
-      detectedType: detection.label,
-      detectedMime: detection.mime || null,
-      status: evaluation.status,
-      confidence: detection.confidence,
-      signature: detection.signature,
-      offset: detection.offset,
-      notes: detection.notes || "",
-      warning: evaluation.warning
-    };
-    if (file.size > BIG_FILE_BYTES) {
-      report.notes = (report.notes ? report.notes + " " : "") + "(Large file: only the header window was read.)";
-    }
-
-    reports.push(report);
-    resultsEl.prepend(renderCard(report, hexBytes));
-    updateSummary();
+    header = await readHeader(file);
   } catch (err) {
-    const msg = (err && err.message) ? err.message : String(err);
-    const report = {
-      filename: file.name, size: file.size, extension: getExtension(file.name),
-      browserMime: file.type || "", detectedType: "Unreadable", detectedMime: null,
-      status: "error", confidence: "n/a", signature: "(read error)", offset: null,
-      notes: msg, warning: "The file could not be read: " + msg
-    };
-    reports.push(report);
-    resultsEl.prepend(renderCard(report, null));
-    updateSummary();
+    return [{ ...base, warning: "The browser couldn't read this file. If it is a folder, open it and drop the files inside. (" + err.message + ")" }];
+  }
+  try {
+    const detection = detectType(file, header);
+    const { status, warning } = evaluate(detection, file.name);
+    return [{
+      ...base, status, warning,
+      detectedType: detection.label, detectedMime: detection.mime || null, confidence: detection.confidence,
+      signature: detection.signature, offset: detection.offset, notes: detection.notes || ""
+    }, header];
+  } catch (err) {
+    console.error(err);
+    return [{ ...base, warning: "NeonSig failed while analysing this file. Please report it as an issue. (" + err.message + ")" }, header];
   }
 }
 
 async function scanFiles(fileList) {
-  const files = Array.from(fileList || []);
+  const files = Array.from(fileList);
   if (files.length === 0) return;
-  clearEmptyState();
+  const batch = reports; // Clearing swaps the array, which ends scans still running.
+  const before = batch.length;
+  setFilter("all");
+  el("status").textContent = "Scanning " + plural(files.length, "file") + "…";
   for (const file of files) {
-    // Sequential to keep memory low and preserve stable ordering.
-    await scanFile(file);
+    const [report, header] = await scanFile(file);
+    if (batch !== reports) return;
+    reports.push(report);
+    groups.find((g) => g.dataset.status === report.status).append(renderCard(report, header));
   }
+  updateSummary();
+  const mismatches = batch.slice(before).filter((r) => r.status === "mismatch").length;
+  el("status").textContent = plural(files.length, "file") + " scanned. " +
+    (mismatches === 0 ? "No mismatches found." : mismatches === 1 ? "1 mismatch found." : mismatches + " mismatches found.");
 }
 
 function buildReport() {
-  return reports.map(({ warning, ...r }) => ({
+  return reports.map((r) => ({
     ...r,
+    filename: revealName(r.filename),
     extension: r.extension || null,
     browserMime: r.browserMime || null,
-    notes: r.notes || null
+    notes: r.notes || null,
+    warning: r.warning || null
   }));
 }
 
-function showToast(message) {
-  const t = el("toast");
-  t.textContent = message;
-  t.classList.add("show");
-  clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => t.classList.remove("show"), 1800);
-}
-
 async function copyReport() {
-  const json = JSON.stringify(buildReport(), null, 2);
   try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(json);
-    } else {
-      // Fallback for non-secure contexts / older browsers.
-      const ta = document.createElement("textarea");
-      ta.value = json;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      document.body.removeChild(ta);
-    }
-    showToast("Report copied (" + reports.length + " file" + (reports.length === 1 ? "" : "s") + ")");
-  } catch (e) {
-    showToast("Copy failed \u2014 see console");
-    console.error("Copy failed:", e);
+    await navigator.clipboard.writeText(JSON.stringify(buildReport(), null, 2));
+    el("status").textContent = "Copied a JSON report of " + plural(reports.length, "file") + ".";
+  } catch (err) {
+    console.error(err);
+    el("status").textContent = "The browser blocked the copy. Allow clipboard access and try again.";
   }
 }
 
 function clearResults() {
-  reports.length = 0;
-  resultsEl.replaceChildren(emptyEl);
+  reports = [];
+  for (const group of groups) group.replaceChildren();
+  setFilter("all");
   updateSummary();
+  el("status").textContent = "Results cleared.";
+  el("pickBtn").focus(); // The button that had focus is now hidden.
 }
 
-function onDropEvent(e) {
-  e.preventDefault();
-  e.stopPropagation();
-  if (e.type === "dragenter" || e.type === "dragover") dropEl.classList.add("drag");
-  if (e.type === "dragleave" || e.type === "drop") dropEl.classList.remove("drag");
-  if (e.type === "drop" && e.dataTransfer?.files?.length) scanFiles(e.dataTransfer.files);
+function updateThemeButton() {
+  const other = document.documentElement.dataset.theme === "light" ? "neon" : "light";
+  themeBtn.title = "Switch to " + other + " theme";
+  themeBtn.setAttribute("aria-label", themeBtn.title);
 }
-["dragenter", "dragover", "dragleave", "drop"].forEach((evt) => dropEl.addEventListener(evt, onDropEvent));
 
-const openPicker = () => inputEl.click();
-dropEl.addEventListener("click", openPicker);
-dropEl.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openPicker(); }
-});
-el("pickBtn").addEventListener("click", openPicker);
-
-inputEl.addEventListener("change", (e) => {
-  scanFiles(e.target.files);
-  e.target.value = "";
+themeBtn.addEventListener("click", () => {
+  const theme = document.documentElement.dataset.theme === "light" ? "neon" : "light";
+  applyTheme(theme);
+  updateThemeButton();
+  try { localStorage.setItem("theme", theme); } catch { /* Storage is blocked: the choice lasts until reload. */ }
 });
 
+// Dropping anywhere on the page scans, so a near miss doesn't make the browser open the file.
+for (const evt of ["dragenter", "dragover", "dragleave", "drop"]) {
+  window.addEventListener(evt, (e) => {
+    e.preventDefault();
+    dropEl.classList.toggle("drag", evt === "dragenter" || evt === "dragover");
+    if (evt === "drop") scanFiles(e.dataTransfer.files);
+  });
+}
+
+// The button inside the drop zone is the keyboard path; its clicks bubble up to here.
+dropEl.addEventListener("click", () => inputEl.click());
+inputEl.addEventListener("change", () => {
+  scanFiles(inputEl.files);
+  inputEl.value = "";
+});
+
+for (const btn of filterBtns) btn.addEventListener("click", () => setFilter(btn.dataset.filter));
 el("copyBtn").addEventListener("click", copyReport);
 el("clearBtn").addEventListener("click", clearResults);
 
-["dragover", "drop"].forEach((evt) => {
-  window.addEventListener(evt, (e) => { e.preventDefault(); }, false);
-});
-
-updateSummary();
+el("exampleBytes").replaceWith(byteRow(expectedSignatures("png")[0]._patterns[0].bytes, () => true));
+updateThemeButton();
