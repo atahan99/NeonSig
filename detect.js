@@ -30,59 +30,53 @@ function asciiAt(bytes, offset, length) {
   return s;
 }
 
-function indexOfAscii(bytes, text) {
-  if (!bytes || !text) return -1;
-  const first = text.charCodeAt(0);
-  const limit = bytes.length - text.length;
-  for (let i = 0; i <= limit; i++) {
-    if (bytes[i] !== first) continue;
-    let ok = true;
-    for (let j = 1; j < text.length; j++) {
-      if (bytes[i + j] !== text.charCodeAt(j)) { ok = false; break; }
-    }
-    if (ok) return i;
-  }
-  return -1;
+// Characters that don't show in a file name: bidi controls, zero-width characters, soft hyphen, Hangul filler.
+const HIDDEN_CHARS = /[­؜​-‏‪-‮⁠⁦-⁩ㅤ﻿]/g;
+// The ones that reorder the text around them. U+202E (right-to-left override) makes "invoice‮fdp.exe"
+// display as "invoiceexe.pdf". The rest also turn up in honest names (emoji, Arabic, Persian).
+const REORDERING_CHARS = /[‪-‮⁦-⁩]/g;
+
+// The name as the system opens it: Windows drops trailing dots and spaces, so "evil.exe." runs as "evil.exe".
+function effectiveName(filename) {
+  return String(filename || "").replace(HIDDEN_CHARS, "").replace(/[.\s]+$/, "");
 }
 
 function getExtension(filename) {
-  const name = String(filename || "");
+  const name = effectiveName(filename);
   const dot = name.lastIndexOf(".");
-  if (dot <= 0 || dot === name.length - 1) return "";
-  const ext = name.slice(dot + 1).trim().replace(/^\./, "").toLowerCase();
+  if (dot <= 0) return "";
+  const ext = name.slice(dot + 1).trim().toLowerCase();
   // "perl5.34" or "app.v2.1" end in a version number, not a type claim.
   return /^\d+$/.test(ext) ? "" : ext;
 }
 
-// Unicode bidi controls. U+202E (right-to-left override) makes "invoice\u202Efdp.exe" display as "invoiceexe.pdf".
-const BIDI_CONTROLS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
-
-// Show hidden bidi controls as visible "[U+202E]" markers so the real name can be read.
+// Show hidden characters as visible "[U+202E]" markers so the real name can be read.
 function revealName(filename) {
-  return String(filename || "").replace(BIDI_CONTROLS, (c) =>
+  return String(filename || "").replace(HIDDEN_CHARS, (c) =>
     "[U+" + c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0") + "]");
 }
 
-// Extensions people open without a second thought, used as the decoy in "report.pdf.exe".
-const DECOY_EXTENSIONS = new Set("pdf doc docx xls xlsx ppt pptx txt rtf csv jpg jpeg png gif bmp mp3 mp4 mov avi zip".split(" "));
 // Extensions Windows or a shell will run when the file is opened.
 const RISKY_EXTENSIONS = new Set("exe scr com pif bat cmd msi dll cpl ps1 vbs vbe js jse wsf wsh hta lnk jar sh app".split(" "));
 
 // Returns a warning when the file name itself is built to deceive, or "".
 function nameTrick(filename, detection) {
-  const name = String(filename || "");
-  const ext = getExtension(name);
-  const hidden = name.match(BIDI_CONTROLS);
+  const ext = getExtension(filename);
+  const hidden = String(filename || "").match(REORDERING_CHARS);
   if (hidden)
     return "The file name contains hidden bidirectional control characters (" + revealName(hidden.join("")) +
       "), which make it display with a fake extension. Its real extension is \"." + ext + "\".";
-  const parts = name.split(".");
-  const decoy = parts.length >= 3 ? parts[parts.length - 2].trim().toLowerCase() : "";
-  if (DECOY_EXTENSIONS.has(decoy) && (RISKY_EXTENSIONS.has(ext) || EXEC_IDS.has(detection.id)))
-    return "Double extension: the name ends in \"." + decoy + "." + ext + "\", so it reads as a ." + decoy +
+  if (!ext || (!RISKY_EXTENSIONS.has(ext) && !EXEC_IDS.has(detection.id))) return "";
+  const isSource = TEXT_IDS.has(detection.id) && (ext === "js" || ext === "sh" || !RISKY_EXTENSIONS.has(ext));
+  const decoy = effectiveName(filename).split(".").slice(1, -1)
+    .map((part) => part.trim().toLowerCase())
+    .findLast((part) => DECOY_EXTENSIONS.has(part) && !(isSource && DATA_EXTENSIONS.has(part)));
+  if (decoy)
+    return "Double extension: the name has \"." + decoy + "\" before \"." + ext + "\", so it reads as a ." + decoy +
       " file, but it is opened as \"." + ext + "\".";
   return "";
 }
+
 // Signature registry: { id, label, mime, extensions, patterns, offset, confidence, notes }
 const SIGNATURES = [
   /* ---------------- Images ---------------- */
@@ -139,7 +133,7 @@ const SIGNATURES = [
   { id: "xz", label: "XZ compressed", mime: "application/x-xz", extensions: ["xz"],
     patterns: ["FD 37 7A 58 5A 00"], offset: 0, confidence: "high", notes: "XZ stream header." },
   { id: "tar", label: "TAR archive", mime: "application/x-tar", extensions: ["tar"],
-    patterns: ["75 73 74 61 72"], offset: 257, confidence: "medium",
+    patterns: ["75 73 74 61 72"], offset: 257, confidence: "high",
     notes: "'ustar' magic at offset 257." },
 
   /* ---------------- Audio ---------------- */
@@ -210,13 +204,14 @@ const SIGNATURES = [
 // Extension lists for refined-only type ids (base types use SIGNATURES[].extensions).
 const REFINED_EXTENSIONS = {
   webp: ["webp"], svg: ["svg"], avif: ["avif"], heic: ["heic", "heif"],
-  docx: ["docx"], xlsx: ["xlsx"], pptx: ["pptx"],
-  odt: ["odt"], ods: ["ods"], odp: ["odp"], epub: ["epub"],
-  jar: ["jar"], apk: ["apk"],
+  docx: ["docx", "docm", "dotx", "dotm"], xlsx: ["xlsx", "xlsm", "xlsb", "xltx", "xltm", "xlam"],
+  pptx: ["pptx", "pptm", "potx", "potm", "ppsx", "ppsm", "ppam"],
+  odt: ["odt", "ott", "odm"], ods: ["ods", "ots"], odp: ["odp", "otp"], epub: ["epub"],
+  jar: ["jar", "war", "ear"], apk: ["apk", "aar"],
   wav: ["wav"], m4a: ["m4a", "m4b", "aac"],
   mp4: ["mp4", "m4v", "mov", "3gp", "3g2"], avi: ["avi"],
   webm: ["webm"], mkv: ["mkv"],
-  exe: ["exe", "scr", "com"], dll: ["dll", "ocx"], sys: ["sys"],
+  exe: ["exe", "scr", "com", "sys"], dll: ["dll", "ocx"],
   txt: ["txt", "text", "log"], csv: ["csv", "tsv"], json: ["json"],
   xml: ["xml"], html: ["html", "htm"], markdown: ["md", "markdown"]
 };
@@ -234,10 +229,16 @@ const BROAD_IDS = new Set(["zip", "riff", "isobmff", "ebml", "ole", "pe", "macho
 // Short or shared magic numbers: never strong enough to call an extension a lie.
 const WEAK_IDS = new Set(["ttf", "mp3frame", "mpeg"]);
 
-const EXEC_IDS = new Set(["exe", "dll", "sys", "pe", "elf", "macho", "machofat", "script"]);
+// Extensions compiled programs honestly use that NeonSig can't confirm: drivers, plugins, firmware, AppImage.
+const NATIVE_EXTENSIONS = new Set("cpl pyd ax drv efi mui node appimage run ko o".split(" "));
+
+// Source files are often named after the data they handle ("messages.json.js"), so these aren't decoys on text.
+const DATA_EXTENSIONS = new Set("json xml md markdown".split(" "));
+
+const EXEC_IDS = new Set(["exe", "dll", "pe", "elf", "macho", "machofat", "script"]);
 
 // Text detections are one family: any text extension is an honest name for any of them.
-const TEXT_IDS = new Set(["txt", "csv", "json", "xml", "html", "markdown", "script"]);
+const TEXT_IDS = new Set(["txt", "csv", "json", "xml", "svg", "html", "markdown", "script"]);
 const TEXT_EXTENSIONS = new Set((
   "txt text log csv tsv json jsonl ndjson xml xsd xsl html htm xhtml md markdown rst adoc tex " +
   "js mjs cjs ts tsx jsx css scss sass less vue svelte astro py pyi rb go rs java kt kts scala " +
@@ -248,15 +249,24 @@ const TEXT_EXTENSIONS = new Set((
 
 // Extensions a ZIP can carry beyond the subtypes the header window can confirm.
 const ZIP_FAMILY = new Set((
-  "docx docm dotx xlsx xlsm xltx pptx pptm potx odt ods odp epub jar war ear aar apk ipa xpi " +
+  "docx docm dotx xlsx xlsm xltx pptx pptm potx odt ods odp odg epub jar war ear aar apk ipa xpi " +
   "whl nupkg vsix kmz cbz xps 3mf"
 ).split(" "));
 
-// Every extension that names a binary format. Text content under one of these is a lie.
-const BINARY_EXTENSIONS = new Set(
-  [...SIGNATURES.flatMap((s) => s.extensions), ...Object.values(REFINED_EXTENSIONS).flat()]
-    .filter((e) => !TEXT_EXTENSIONS.has(e) && e !== "svg")
-);
+// Every extension that belongs to a format NeonSig can detect.
+const FORMAT_EXTENSIONS = [...SIGNATURES.flatMap((s) => s.extensions), ...Object.values(REFINED_EXTENSIONS).flat()];
+
+const KNOWN_EXTENSIONS = new Set([...FORMAT_EXTENSIONS, ...TEXT_EXTENSIONS, ...ZIP_FAMILY]);
+
+// Binary extensions that text files use too: public keys, Graphviz, gettext, CONFIG.SYS, ROS messages...
+const SHARED_EXTENSIONS = new Set("svg out pub dot pot sys bin com db msg bundle".split(" "));
+
+// Extensions that only name a binary format. Text content under one of these is a lie.
+const BINARY_EXTENSIONS = new Set(FORMAT_EXTENSIONS.filter((e) => !TEXT_EXTENSIONS.has(e) && !SHARED_EXTENSIONS.has(e)));
+
+// Formats people open without a second thought, used as the decoy in "report.pdf.exe".
+const DECOY_EXTENSIONS = new Set(FORMAT_EXTENSIONS.filter((e) =>
+  !RISKY_EXTENSIONS.has(e) && ![...EXEC_IDS].some((id) => acceptedExtensions(id).includes(e))));
 
 async function readSlice(file, start, end) {
   const clampedStart = Math.max(0, Math.min(start, file.size));
@@ -320,22 +330,23 @@ function matchSignatures(bytes) {
 
 // Container refiners
 
-// Scan for ZIP local file headers ("PK\x03\x04") within the window and pull
-// out entry filenames. Validation keeps false positives (from compressed
-// payloads) low. Enough to identify OOXML / ODF / EPUB / APK / JAR.
+// Walk ZIP local file headers ("PK\x03\x04") within the window and pull out entry
+// filenames, jumping over each entry's data so a ZIP stored inside isn't read as
+// part of this one. Enough to identify OOXML / ODF / EPUB / APK / JAR.
+// shortcut: streamed entries record size 0, so their data is searched for the next
+// header; parse data descriptors if stored archives inside streamed ZIPs matter.
 function scanZipLocalEntries(bytes) {
   const entries = [];
   const sig = [0x50, 0x4b, 0x03, 0x04];
-  for (let i = 0; i + 30 <= bytes.length; i++) {
-    if (!bytesMatchAt(bytes, sig, i)) continue;
+  let i = 0;
+  while (i + 30 <= bytes.length && entries.length <= 200) {
     const fnLen = readUint16LE(bytes, i + 26);
-    const extraLen = readUint16LE(bytes, i + 28);
-    if (fnLen === 0 || fnLen > 512) continue;
-    if (i + 30 + fnLen > bytes.length) continue;
+    if (!bytesMatchAt(bytes, sig, i) || fnLen === 0 || fnLen > 512) { i++; continue; }
+    if (i + 30 + fnLen > bytes.length) break;
     const name = asciiAt(bytes, i + 30, fnLen);
-    if (!/^[\x20-\x7e]+$/.test(name)) continue;
-    entries.push({ name, dataOffset: i + 30 + fnLen + extraLen });
-    if (entries.length > 200) break;
+    const dataOffset = i + 30 + fnLen + readUint16LE(bytes, i + 28);
+    if (/^[\x20-\x7e]+$/.test(name)) entries.push({ name, dataOffset });
+    i = dataOffset + readUint32LE(bytes, i + 18);
   }
   return entries;
 }
@@ -344,7 +355,9 @@ function refineZip(bytes) {
   const entries = scanZipLocalEntries(bytes);
   const names = entries.map((e) => e.name);
   const has = (n) => names.includes(n);
-  const hasPrefix = (p) => names.some((n) => n.startsWith(p));
+  // A folder called word/ proves nothing alone: it takes the package manifest or a main part.
+  const isOoxml = has("[Content_Types].xml") || has("_rels/.rels");
+  const hasPart = (folder, mainPart) => names.some((n) => n.startsWith(folder) && (isOoxml || mainPart.test(n)));
 
   // ODF / EPUB: first entry is a stored "mimetype" whose contents are the MIME.
   const mimeEntry = entries.find((e) => e.name === "mimetype");
@@ -364,12 +377,12 @@ function refineZip(bytes) {
   if (has("AndroidManifest.xml"))
     return refined("apk", "Android package (APK)", "application/vnd.android.package-archive", "contains AndroidManifest.xml");
 
-  // OOXML by well-known folders / part names.
-  if (hasPrefix("word/"))
+  // OOXML by package parts.
+  if (hasPart("word/", /^word\/document\.xml$/))
     return refined("docx", "Word document (OOXML)", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "contains word/ parts");
-  if (hasPrefix("xl/"))
+  if (hasPart("xl/", /^xl\/(workbook|worksheets\/sheet\d+)\.(xml|bin)$/))
     return refined("xlsx", "Excel workbook (OOXML)", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "contains xl/ parts");
-  if (hasPrefix("ppt/"))
+  if (hasPart("ppt/", /^ppt\/presentation\.xml$/))
     return refined("pptx", "PowerPoint presentation (OOXML)", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "contains ppt/ parts");
 
   // Java archive.
@@ -419,12 +432,14 @@ function refineRiff(bytes) {
 }
 
 function refineEbml(bytes) {
-  const window = bytes.subarray(0, Math.min(bytes.length, 64));
-  if (indexOfAscii(window, "webm") !== -1)
-    return { id: "webm", label: "WebM video", mime: "video/webm", confidence: "high",
-      notes: "EBML DocType 'webm'", signature: "1A 45 DF A3", offset: 0 };
-  return { id: "mkv", label: "Matroska video", mime: "video/x-matroska", confidence: "high",
-    notes: "EBML header (matroska)", signature: "1A 45 DF A3", offset: 0 };
+  // DocType is element 42 82: one size byte (high bit set), then the string.
+  let i = 4;
+  while (i < 64 && !bytesMatchAt(bytes, [0x42, 0x82], i)) i++;
+  const docType = asciiAt(bytes, i + 3, bytes[i + 2] & 0x7f);
+  const base = { confidence: "high", notes: "EBML DocType '" + docType + "'", signature: "1A 45 DF A3", offset: 0 };
+  if (docType === "webm") return { ...base, id: "webm", label: "WebM video", mime: "video/webm" };
+  if (docType === "matroska") return { ...base, id: "mkv", label: "Matroska video", mime: "video/x-matroska" };
+  return null; // Unreadable DocType: stay with the broad EBML signature.
 }
 
 function refinePe(bytes) {
@@ -468,34 +483,27 @@ function looksLikeText(bytes) {
   for (let i = 0; i < sample; i++) {
     const b = bytes[i];
     if (b === 0) return false; // NUL byte => treat as binary
-    // Control chars other than tab(9), LF(10), CR(13), FF(12) are suspicious.
-    if (b < 0x09 || (b > 0x0d && b < 0x20)) suspicious++;
+    // DEL and control chars other than tab(9), LF(10), CR(13), FF(12) are suspicious.
+    if (b < 0x09 || (b > 0x0d && b < 0x20) || b === 0x7f) suspicious++;
   }
-  return suspicious / sample < 0.03;
-}
-
-function decodeTextSample(bytes) {
-  let start = 0;
-  if (bytesMatchAt(bytes, [0xef, 0xbb, 0xbf], 0)) start = 3;
-  const end = Math.min(bytes.length, 8192);
+  if (suspicious / sample >= 0.03) return false;
   try {
-    if (typeof TextDecoder === "function") {
-      return new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(start, end));
-    }
-  } catch (e) { /* fall through */ }
-  return asciiAt(bytes, start, end - start);
+    // "stream" forgives a character cut off by the sample edge, but not one cut off by the end of the file.
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, sample), { stream: sample < bytes.length });
+    return true;
+  } catch (e) { return false; }
 }
 
 function analyzeText(bytes) {
   if (!looksLikeText(bytes)) return null;
-  const text = decodeTextSample(bytes);
-  const trimmed = text.replace(/^\uFEFF/, "").trimStart();
+  const text = new TextDecoder().decode(bytes.subarray(0, 8192)); // drops a UTF-8 BOM
+  const trimmed = text.trimStart();
   const lower = trimmed.toLowerCase();
   const base = { confidence: "low", signature: "(text heuristic)", offset: 0 };
 
   if (trimmed.startsWith("#!")) {
     const words = trimmed.slice(2).split("\n")[0].trim().split(/\s+/);
-    const interp = (words[0].endsWith("/env") ? words[1] : words[0]).split("/").pop() || "unknown";
+    const interp = (words[0].endsWith("/env") ? words[1] || "" : words[0]).split("/").pop() || "unknown";
     return { ...base, id: "script", label: "Script (" + interp + ")", mime: "text/plain",
       confidence: "medium", notes: "shebang line: " + trimmed.split("\n")[0].trim() };
   }
@@ -595,14 +603,14 @@ function extensionVerdict(detection, ext) {
   if (!ext)
     return { status: "ambiguous", warning: "The file has no extension. Its bytes look like " + type + "." };
 
-  if (TEXT_IDS.has(detection.id)) {
-    if (TEXT_EXTENSIONS.has(ext)) return { status: "match", warning: "" };
-    if (BINARY_EXTENSIONS.has(ext))
-      return { status: "mismatch", warning: "This file is named \"." + ext + "\" but it contains text (" + type + "), not a binary ." + ext + " file." };
-    return { status: "ambiguous", warning: "The content is text (" + type + "). \"." + ext + "\" isn't an extension NeonSig knows, so it can't confirm the name." };
-  }
+  const isText = TEXT_IDS.has(detection.id);
+  if (detection.accepted.includes(ext) || (isText && TEXT_EXTENSIONS.has(ext))) return { status: "match", warning: "" };
 
-  if (detection.accepted.includes(ext)) return { status: "match", warning: "" };
+  // A compiled program is the dangerous case, so an unfamiliar extension on one is still a mismatch.
+  const isNative = EXEC_IDS.has(detection.id) && !isText;
+  if (isNative ? NATIVE_EXTENSIONS.has(ext) : !(isText ? BINARY_EXTENSIONS : KNOWN_EXTENSIONS).has(ext))
+    return { status: "ambiguous",
+      warning: "The bytes look like " + type + ". NeonSig doesn't know enough about \"." + ext + "\" files to confirm or rule out the name." };
 
   if (detection.id === "zip" && ZIP_FAMILY.has(ext))
     return { status: "ambiguous",
@@ -612,14 +620,16 @@ function extensionVerdict(detection, ext) {
     return { status: "ambiguous",
       warning: "Detected " + type + " from a short or shared signature, so \"." + ext + "\" can't be confirmed or ruled out." };
 
-  if (EXEC_IDS.has(detection.id))
+  // One runnable type named as another (a DLL called .exe) is wrong, but not a disguise.
+  if (EXEC_IDS.has(detection.id) && !RISKY_EXTENSIONS.has(ext))
     return { status: "mismatch", warning: "Executable in disguise: this file is named \"." + ext + "\" but its bytes are a " + type + "." };
+  if (isText)
+    return { status: "mismatch", warning: "This file is named \"." + ext + "\" but it contains text (" + type + "), not a binary ." + ext + " file." };
   return { status: "mismatch", warning: "This file is named \"." + ext + "\" but its bytes look like " + type + "." };
 }
 
 if (typeof module === "object" && module.exports) {
   module.exports = {
-    hexToBytes, bytesMatchAt, getExtension, revealName, matchSignatures,
-    looksLikeText, analyzeText, readHeader, detectType, evaluate, SIGNATURES
+    hexToBytes, getExtension, revealName, readHeader, detectType, evaluate
   };
 }
