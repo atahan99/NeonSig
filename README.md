@@ -2,132 +2,156 @@
 
 [![test](https://github.com/atahan99/NeonSig/actions/workflows/test.yml/badge.svg)](https://github.com/atahan99/NeonSig/actions/workflows/test.yml)
 
-Find out what a file really is. NeonSig reads a file's first bytes in your browser, identifies the format from its magic number and container structure, and tells you when the extension is lying.
+NeonSig tells you what a file really is. It reads the first bytes in your browser, works out the format, and flags names that lie about it.
 
-**[Try it → neonsig.cybrsmr.xyz](https://neonsig.cybrsmr.xyz)**
+It is a static site on Cloudflare Workers, written in plain HTML, CSS and JavaScript with no framework or build step. A strict Content-Security-Policy is checked in CI, and GitHub Actions tests every change.
+
+**Live demo: [neonsig.cybrsmr.xyz](https://neonsig.cybrsmr.xyz)**
 
 <p align="center">
-  <img src="screenshots/mismatch.png" alt="NeonSig flagging a PDF that was renamed to .png" width="800" />
+  <img src="screenshots/results.png" alt="Two mismatches in NeonSig: an executable whose name hides a right-to-left override character, and a PDF named holiday-photo.png with the expected PNG bytes shown above the PDF bytes that were found" width="720" />
 </p>
 
 ## The problem
 
-Extensions and MIME types are labels anyone can change. Rename `invoice.exe` to `invoice.pdf` and most systems will believe you. Upload filters, mail gateways and file pickers that trust the label are easy to fool.
+Extensions and MIME types are labels anyone can change. Rename `invoice.exe` to `invoice.pdf` and any upload filter or file picker that trusts the label will accept it.
 
-The bytes are harder to fake. A PDF starts with `%PDF-`, a PNG with `89 50 4E 47`, a Windows executable with `MZ` followed by a PE header. NeonSig checks those bytes and compares the answer with the name.
+The first bytes usually give the format away: a PDF starts with `%PDF-`, a PNG with `89 50 4E 47`, a Windows executable with `MZ`. NeonSig compares those bytes with the name.
 
 ## What it does
 
-- **Identifies 40+ formats** across images, documents, archives, audio, video, executables, fonts and databases.
-- **Looks inside containers** instead of stopping at "it's a ZIP":
-  - DOCX / XLSX / PPTX from their internal part names
-  - ODT / ODS / ODP and EPUB from the stored `mimetype` entry
-  - APK (`AndroidManifest.xml`) and JAR (`META-INF/MANIFEST.MF`)
-  - MP4 / MOV / HEIC / AVIF / M4A from ISO-BMFF `ftyp` brands
-  - WAV / AVI / WebP from the RIFF form type
-  - WebM vs MKV from the EBML DocType
-  - EXE vs DLL from the PE characteristics flag
-  - Java class vs Mach-O universal binary, which share the `CAFEBABE` magic
-- **Catches deceptive file names**: hidden right-to-left override characters (`invoice[U+202E]fdp.exe`, which displays as `invoiceexe.pdf`) and double extensions (`invoice.pdf.exe`). Hidden characters are shown as `[U+202E]` markers.
-- **Calls out executables in disguise**: a PE, ELF, Mach-O or script named like a document gets a stronger warning than an ordinary mismatch.
-- **Gives one of four verdicts**: `MATCH`, `MISMATCH`, `AMBIGUOUS` or `UNKNOWN`, plus a plain-English sentence explaining why.
-- **Shows its evidence**: the matched signature, offset, confidence, the browser-reported MIME type, and a hex dump of the first 128 bytes.
-- **Handles large files quickly** because it reads only the first 16 KB via `Blob.slice()`, never the whole file.
-- **Exports a JSON report** of every scanned file to the clipboard.
-
-## Privacy
-
-Your files never leave your machine. There is no upload endpoint; the page has no backend at all. NeonSig reads raw bytes and never executes, renders or embeds the file.
-
-That isn't only a promise. The page loads no analytics and no third-party code, and its Content-Security-Policy sets `connect-src 'none'`, so the browser itself refuses any network request the page might try. Open DevTools → Network while scanning and you'll see nothing go out.
+- Identifies more than 40 formats, including the ones that share a container. It can tell a Word document from a plain ZIP, or a Java class from a macOS universal binary that starts with the same four bytes.
+- Catches names built to deceive: double extensions (`invoice.pdf.exe`), a trailing dot that Windows ignores (`invoice.pdf.exe.`), and hidden characters. `invoice[U+202E]fdp.exe` displays as `invoiceexe.pdf` in many file managers.
+- Warns when a program or script is named like a document or image.
+- Shows its evidence. A mismatch lists the bytes the extension promises next to the bytes found, and every result has a hex dump of the first 128 bytes.
+- Reads only the first 16 KB of each file, so a large video scans as fast as a text note.
+- Copies the results as a JSON report.
 
 ## Verdicts
 
 | Verdict | Meaning |
 | --- | --- |
-| **MATCH** | The extension is a valid one for the detected format. Any text extension (`.txt`, `.py`, `.yaml`, …) matches any text content. |
-| **MISMATCH** | The bytes clearly identify a format and the extension doesn't belong to it (a PDF named `.png`, a ZIP named `.jpg`, text named `.png`), or the name itself is built to deceive. |
-| **AMBIGUOUS** | The name can't be confirmed or ruled out: no extension, a version number like `perl5.34`, a ZIP named `.docx` whose parts lie beyond the first 16 KB, or a short, shared signature. |
-| **UNKNOWN** | No signature or text heuristic matched: unsupported, empty, encrypted or truncated. |
+| Match | The extension is valid for the detected format. Any text extension (`.txt`, `.py`, `.yaml`) matches any text content. |
+| Mismatch | The bytes identify a format the extension doesn't belong to, or the name itself is deceptive. |
+| Ambiguous | The name can't be confirmed or ruled out. It may have no extension, one NeonSig doesn't know (`.dng`), or one that both text and binary files use (`.out`, `.pub`). |
+| Unknown | Nothing matched. The file may be empty, encrypted, damaged or unsupported. |
 
-## Run it locally
+A compiled program under an unfamiliar extension is still a mismatch, because that is the dangerous case. Only extensions programs honestly use, such as `.cpl` and `.efi`, are treated as ambiguous.
 
-It's a static page (`index.html`, `app.css`, `app.js` and `detect.js`) with no build step and no dependencies.
+## Security and privacy
 
-```bash
-git clone https://github.com/atahan99/NeonSig.git
-cd NeonSig
-open index.html
-```
+Scanning happens in the page. There is no backend, upload endpoint or analytics, and NeonSig never runs or renders the files it reads.
 
-On Linux use `xdg-open index.html`; on Windows, `start index.html`. To serve it over HTTP instead, for example to get the async Clipboard API:
+The headers in [`_headers`](_headers) limit what the page could do if a bug let someone inject code:
 
-```bash
-python3 -m http.server 8000
-```
+- The CSP starts from `default-src 'none'`. Scripts, styles and images load only from the site itself, and inline code is blocked.
+- `connect-src 'none'` blocks fetch, XHR, WebSocket and beacon requests.
+- `require-trusted-types-for 'script'` with `trusted-types 'none'` makes supporting browsers reject any attempt to write an HTML string into the page. Results are built as DOM nodes, so a hostile file name is only ever text.
+- Framing and form submission are blocked, COOP and CORP are set to `same-origin`, and camera, microphone, location and similar APIs are off.
 
-Then visit `http://localhost:8000`.
+These headers have limits. A CSP doesn't stop a script from navigating to another page with data in the URL, and it comes from the same deployment as the code, so it can't protect you from a malicious release. To verify a release, compare the served files with this repository. The HTML will differ by one inline script: Cloudflare's JavaScript Detections adds it to the page, and the CSP doesn't allow inline scripts to run.
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## How it works
 
 ```mermaid
 flowchart LR
     A[File] --> B[Read first 16 KB]
-    B --> C{Magic-byte match?}
-    C -- yes --> D[Container refiners<br/>ZIP · ISO-BMFF · RIFF · EBML · PE · CAFEBABE]
-    C -- no --> E[Text heuristics<br/>SVG · HTML · XML · JSON · CSV · Markdown]
-    D --> F[Compare with extension]
+    B --> C{Known signature?}
+    C -- yes --> D[Look inside containers<br/>ZIP, ISO-BMFF, RIFF, EBML, PE, CAFEBABE]
+    C -- no --> E[Text heuristics<br/>scripts, SVG, HTML, XML, JSON, CSV, Markdown]
+    D --> F[Check the name]
     E --> F
-    F --> G[Verdict + evidence]
+    F --> G[Verdict and evidence]
 ```
 
-1. **Signature registry.** Each format is one entry: hex patterns, an offset, accepted extensions, and a confidence level. Matches are ranked by confidence, then by pattern length, so the most specific signature wins.
-2. **Refiners.** Broad containers get a second pass. The ZIP refiner, for example, walks local file headers inside the 16 KB window and reads entry names. Finding `word/document.xml` turns "ZIP archive" into "Word document".
-3. **Text fallback.** If no binary signature matches and the bytes look like text (no NUL bytes, few control characters), lightweight heuristics classify common text formats at low confidence.
-4. **Verdict.** The file name is checked for hidden bidi characters and double extensions first. Then the detected type's accepted extensions are compared with the real one. Text content matches any text extension, ZIP content stays open for ZIP-based names, and short or shared signatures become `AMBIGUOUS` rather than a false `MISMATCH`.
+1. [`detect.js`](detect.js) holds a table of signatures: hex patterns, an offset, accepted extensions and a confidence level. The most confident match wins, then the longest pattern.
+2. Containers get a second look. For a ZIP, NeonSig walks the entry headers inside the 16 KB window, and finding `word/document.xml` makes it a Word document.
+3. If no signature matches and the bytes are valid text, simple heuristics pick a text format.
+4. The name is checked for tricks first, then its extension is compared with the detected type.
 
-All rendered values pass through HTML escaping, so a hostile file name can't inject markup. On top of that, the site's security headers (see [`_headers`](_headers)) set:
+[`app.js`](app.js) renders the results, and [`theme.js`](theme.js) applies a saved light theme before the page paints.
 
-- **A strict CSP with no inline code**: `default-src 'none'`, with scripts, styles and images allowed only from the site itself, and no network connections at all.
-- **Trusted Types** (`require-trusted-types-for 'script'`): the browser rejects any HTML string written to the DOM unless it goes through the app's single `neonsig` policy, and the only caller of that policy escapes its input.
-- Cross-origin isolation of the window and its resources (`COOP` / `CORP: same-origin`), `frame-ancestors 'none'`, `nosniff`, `no-referrer`, and a Permissions-Policy that turns off camera, microphone, location and similar APIs.
-
-## Supported formats
+### Supported formats
 
 | Category | Formats |
 | --- | --- |
 | Images | PNG, JPEG, GIF, WebP, BMP, TIFF, ICO, CUR, SVG, AVIF, HEIC/HEIF |
 | Documents | PDF, RTF, legacy Office (OLE/CFB), DOCX, XLSX, PPTX, ODT, ODS, ODP, EPUB |
 | Archives | ZIP, JAR, APK, RAR 4/5, 7z, GZIP, BZIP2, XZ, TAR |
-| Audio | MP3 (ID3 and frame sync), WAV, FLAC, OGG, MIDI, M4A/AAC |
+| Audio | MP3, WAV, FLAC, OGG, MIDI, M4A |
 | Video | MP4, MOV, 3GP, AVI, MKV, WebM, MPEG |
 | Executables | Windows PE (EXE/DLL), ELF, Mach-O, Java class, WebAssembly |
 | Fonts | WOFF, WOFF2, TTF, OTF |
-| Text | JSON, XML, HTML, CSV, Markdown, plain text |
+| Text | scripts with a shebang line, JSON, XML, HTML, CSV, Markdown, plain text |
 | Other | SQLite |
 
 ## Limitations
 
-This is a file-type identifier, not a malware scanner.
+NeonSig identifies file types. It does not scan for malware, and a match does not mean a file is safe.
 
-- Only the first 16 KB are read. Polyglots that hide a second format later in the file, such as a ZIP appended to a JPEG, will be reported as the first format.
-- Magic numbers shorter than 5 bytes (`BM`, `MZ`, `ID3`, `BZh`, `OTTO`, `RIFF`) are ignored when the header reads as text, so a note that starts with "BMW" stays a text file. The trade-off: a binary file that happens to look like text in its first 4 KB won't match those signatures.
-- Text formats have no magic bytes, so their detection is heuristic and always reported at low or medium confidence.
-- Encrypted, truncated or deliberately malformed files may come back `UNKNOWN`. That is the honest answer.
+- A second format hidden past the first 16 KB, such as a ZIP appended to a JPEG, goes unnoticed. The file is reported as its first format.
+- Signatures shorter than 5 bytes (`BM`, `MZ`, `ID3`) are ignored when the start of the file reads as text, so a note that begins with "BMW" isn't called a bitmap. A binary file that looks like text for its first 4 KB can be missed the same way.
+- Text must be UTF-8, or UTF-16 with a byte order mark. Older encodings such as Windows-1252 usually come back as Unknown once they contain an accented character.
+- Text formats are recognised by their content and can be mislabelled. A wrong text label doesn't change the verdict, because text extensions are interchangeable.
+
+## Run it locally
+
+```bash
+git clone https://github.com/atahan99/NeonSig.git
+```
+
+Open `index.html` in a browser. Scanning works from disk, but the security headers don't apply there. To run the site with its headers, you need Node 22.19 or newer for Wrangler:
+
+```bash
+npm ci
+```
+
+```bash
+npx wrangler dev
+```
 
 ## Tests
 
-The detection engine lives in [`detect.js`](detect.js), separate from the UI, so it runs under Node too. The suite in [`test/`](test/detect.test.js) builds a small byte fixture for each format and asserts the detected type and verdict. It also includes regression cases for past false positives. It needs Node 20 or newer and nothing else:
+The tests need Node 20 or newer and no installed packages:
 
 ```bash
 node --test
 ```
 
-CI runs the same command on every push and pull request.
+[`detect.test.js`](test/detect.test.js) builds a small byte sample for each case and checks the detected type and verdict, including regression cases for past wrong answers.
+
+[`page.test.js`](test/page.test.js) guards the security setup. It fails if the CSP is loosened, if inline code or a third-party resource appears in the page, if a script uses a network or HTML-writing API, or if the page loads a file that isn't on the deploy list.
+
+CI runs both on Node 20, 22 and 24 for every pull request.
+
+## Deploy
+
+Deploys are run by hand from an up-to-date `main`. The repository holds no Cloudflare credentials, so log in once with `npx wrangler login`, then:
+
+```bash
+npm ci && npm test && npm run deploy
+```
+
+Wrangler is pinned in `package-lock.json`. [`.assetsignore`](.assetsignore) blocks every file from upload except the ones it lists, so tests, docs and config are never published.
+
+To undo a bad release, revert the commit on `main` and deploy again, so the site and the repository stay in step. If that is too slow, roll back straight away and revert afterwards:
+
+```bash
+npx wrangler rollback
+```
+
+## Design decisions
+
+- [No framework, build step or runtime dependencies](docs/adr/0001-no-build-step.md)
+- [Hosting on Cloudflare Workers static assets](docs/adr/0002-workers-static-assets.md)
+
+Notable changes are in the [changelog](CHANGELOG.md).
 
 ## Adding a format
 
-Add an entry to the `SIGNATURES` array in `detect.js`:
+Add an entry to `SIGNATURES` in `detect.js`, and a sample to `test/detect.test.js`:
 
 ```js
 { id: "png", label: "PNG image", mime: "image/png", extensions: ["png"],
@@ -135,7 +159,7 @@ Add an entry to the `SIGNATURES` array in `detect.js`:
   notes: "PNG 8-byte signature." },
 ```
 
-If the format lives inside a container, extend the matching refiner (`refineZip`, `refineIsoBmff`, `refineRiff`, …) instead. Add a fixture to `test/detect.test.js` either way. Issues and pull requests are welcome.
+If the format lives inside a container, extend the matching function instead (`refineZip`, `refineIsoBmff`, `refineRiff`).
 
 ## License
 

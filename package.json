@@ -9,7 +9,7 @@
   },
   "scripts": {
     "test": "node --test",
-    "check": "node --check app.js && node --check detect.js",
+    "check": "node --check app.js && node --check theme.js && node --check detect.js",
     "deploy": "wrangler deploy"
   },
   "devDependencies": {
