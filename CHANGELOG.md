@@ -24,7 +24,7 @@ This will be version 1.0.0.
 
 ### Security and delivery
 
-- Pushes to `main` deploy automatically, followed by a check of the live site.
+- Wrangler is pinned, and the README covers deploying and rolling back.
 - The page builds results without HTML strings, and the CSP allows no Trusted Types policies.
 - The `workers.dev` address and preview URLs are off.
 - GitHub Actions are pinned to commit hashes.

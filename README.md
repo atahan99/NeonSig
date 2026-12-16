@@ -4,7 +4,7 @@
 
 NeonSig tells you what a file really is. It reads the first bytes in your browser, works out the format, and flags names that lie about it.
 
-It is a static site on Cloudflare Workers, written in plain HTML, CSS and JavaScript with no framework or build step. A strict Content-Security-Policy is checked in CI, and GitHub Actions tests and deploys every change to `main`.
+It is a static site on Cloudflare Workers, written in plain HTML, CSS and JavaScript with no framework or build step. A strict Content-Security-Policy is checked in CI, and GitHub Actions tests every change.
 
 **Live demo: [neonsig.cybrsmr.xyz](https://neonsig.cybrsmr.xyz)**
 
@@ -49,7 +49,7 @@ The headers in [`_headers`](_headers) limit what the page could do if a bug let 
 - `require-trusted-types-for 'script'` with `trusted-types 'none'` makes supporting browsers reject any attempt to write an HTML string into the page. Results are built as DOM nodes, so a hostile file name is only ever text.
 - Framing and form submission are blocked, COOP and CORP are set to `same-origin`, and camera, microphone, location and similar APIs are off.
 
-These headers have limits. A CSP doesn't stop a script from navigating to another page with data in the URL, and it comes from the same deployment as the code, so it can't protect you from a malicious release. To verify a release, compare the served files with this repository.
+These headers have limits. A CSP doesn't stop a script from navigating to another page with data in the URL, and it comes from the same deployment as the code, so it can't protect you from a malicious release. To verify a release, compare the served files with this repository. The HTML will differ by one inline script: Cloudflare's JavaScript Detections adds it to the page, and the CSP doesn't allow inline scripts to run.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
@@ -128,17 +128,15 @@ CI runs both on Node 20, 22 and 24 for every pull request.
 
 ## Deploy
 
-A push to `main` runs [`deploy.yml`](.github/workflows/deploy.yml):
+Deploys are run by hand from an up-to-date `main`. The repository holds no Cloudflare credentials, so log in once with `npx wrangler login`, then:
 
-1. Run the tests.
-2. Deploy with Wrangler, pinned in `package-lock.json`.
-3. Fetch the live page and fail if its status, CSP or HTML differs from the repository.
+```bash
+npm ci && npm test && npm run deploy
+```
 
-[`.assetsignore`](.assetsignore) blocks every file from upload except the ones it lists, so tests, docs and config are never published.
+Wrangler is pinned in `package-lock.json`. [`.assetsignore`](.assetsignore) blocks every file from upload except the ones it lists, so tests, docs and config are never published.
 
-The workflow needs a GitHub environment named `production` with two secrets, `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. JavaScript Detections must be off for the Cloudflare zone, because it injects a script into the page and step 3 rejects that.
-
-To undo a bad release, revert the commit on `main` so the site and the repository stay in step. If that is too slow, roll back straight away and revert afterwards:
+To undo a bad release, revert the commit on `main` and deploy again, so the site and the repository stay in step. If that is too slow, roll back straight away and revert afterwards:
 
 ```bash
 npx wrangler rollback

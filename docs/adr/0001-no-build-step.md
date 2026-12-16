@@ -19,7 +19,7 @@ Wrangler is a development dependency, used only to deploy.
 
 ## Consequences
 
-- The deploy can compare the live HTML with the repository byte for byte.
+- The served scripts and styles can be compared with the repository byte for byte. The HTML also carries a script that Cloudflare adds.
 - No third-party code runs in the page.
 - There is no type checking, and the code is served unminified.
 - The scripts share one global scope, so a duplicate top-level name breaks the page. `page.test.js` loads `detect.js` and `app.js` together to catch that.

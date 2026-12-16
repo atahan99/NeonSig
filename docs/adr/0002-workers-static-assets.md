@@ -21,4 +21,5 @@ Deploy with Wrangler to Workers static assets, with the configuration in `wrangl
 
 - Routing, headers and the list of published files are reviewed in pull requests and covered by tests.
 - A new public file must be added to `.assetsignore`. Forgetting it fails `page.test.js` if the page loads the file through `src` or `href`.
-- Zone settings such as HSTS and JavaScript Detections are still changed in the Cloudflare dashboard. The check after each deploy catches injected scripts, but nothing checks the other settings.
+- Zone settings such as HSTS and JavaScript Detections are still changed in the Cloudflare dashboard. Nothing in the repository checks them. JavaScript Detections is on, and adds an inline script that the CSP doesn't allow to run.
+- Deploys are run by hand, so the repository holds no Cloudflare credentials. The live site can fall behind `main` until someone deploys.
