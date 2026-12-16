@@ -19,3 +19,6 @@ node_modules/
 
 # Wrangler local state (contains the Cloudflare account id)
 .wrangler/
+
+# Local design tooling
+.impeccable/

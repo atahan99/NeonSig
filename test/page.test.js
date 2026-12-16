@@ -32,10 +32,46 @@ test("every local asset the page loads is deployed", () => {
   }
 });
 
-test("CSP blocks network access and enforces Trusted Types", () => {
-  const csp = read("_headers").match(/Content-Security-Policy: (.*)/)[1];
-  for (const d of ["default-src 'none'", "script-src 'self'", "connect-src 'none'", "require-trusted-types-for 'script'"]) {
-    assert.ok(csp.includes(d), "missing " + d);
+const headers = read("_headers");
+const csp = Object.fromEntries(
+  headers.match(/Content-Security-Policy: (.*)/)[1].split(";").map((d) => d.trim()).filter(Boolean)
+    .map((d) => { const [name, ...v] = d.split(/\s+/); return [name, v.join(" ")]; })
+);
+
+test("CSP applies to every path", () => {
+  assert.match(headers, /^\/\*\n(?:[ \t]+.+\n)*?[ \t]+Content-Security-Policy: /m);
+});
+
+test("CSP directives have exact values", () => {
+  assert.equal(csp["default-src"], "'none'");
+  assert.equal(csp["script-src"], "'self'");
+  assert.equal(csp["style-src"], "'self'");
+  assert.equal(csp["img-src"], "'self'");
+  assert.equal(csp["connect-src"], "'none'");
+  assert.equal(csp["base-uri"], "'none'");
+  assert.equal(csp["form-action"], "'none'");
+  assert.equal(csp["frame-ancestors"], "'none'");
+  assert.equal(csp["require-trusted-types-for"], "'script'");
+  // Policy name/value may change (e.g. to 'none'); only require the directive.
+  assert.ok("trusted-types" in csp, "missing trusted-types");
+  assert.doesNotMatch(Object.values(csp).join(" "), /unsafe-inline|unsafe-eval|https?:/);
+});
+
+test("scripts and styles contain no network or extra HTML sinks", () => {
+  const sinks = [/\bfetch\(/, /XMLHttpRequest/, /WebSocket/, /sendBeacon/, /EventSource/, /new\s+Image/, /importScripts/, /@import/, /url\(\s*["']?(?:https?:)?\/\//];
+  for (const f of ["app.js", "detect.js", "app.css"]) {
+    for (const re of sinks) assert.doesNotMatch(read(f), re, f + " matches " + re);
   }
-  assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval|https?:/);
+  assert.equal(read("app.js").match(/\.innerHTML\s*=/g).length, 1, "exactly one innerHTML assignment in app.js");
+});
+
+test("index.html has no frames, forms, meta overrides or external resources", () => {
+  assert.doesNotMatch(page, /<iframe/i);
+  assert.doesNotMatch(page, /<form/i);
+  assert.doesNotMatch(page, /<meta[^>]+http-equiv/i);
+  const urls = [...page.matchAll(/<(\w+)[^>]*?\s(?:src|href)="((?:https?:)?\/\/[^"]*)"/g)];
+  for (const [, tag, url] of urls) {
+    assert.equal(tag, "a", "external URL on <" + tag + ">");
+    assert.ok(url.startsWith("https://github.com/atahan99/NeonSig"), "unexpected link " + url);
+  }
 });
